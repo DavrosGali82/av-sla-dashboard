@@ -722,7 +722,10 @@ async function getSites(){
   const out=[]; let token="";
   for (let i=0;i<5;i++){
     const r = await scCall("POST","/directory/v1/folders/search",{ limit:1500, page_token:token||undefined, only_leaf_nodes:true });
-    ((r.json&&r.json.folders)||[]).forEach(f=>{ if(f.folder&&!f.folder.deleted) out.push({ id:f.folder.id, name:f.folder.name }); });
+    ((r.json&&r.json.folders)||[]).forEach(f=>{ if(f.folder&&!f.folder.deleted) {
+      const anc = f.ancestors||[]; const parent = anc.length ? (anc[anc.length-1].id || (anc[anc.length-1].folder&&anc[anc.length-1].folder.id)) : null;
+      out.push({ id:f.folder.id, name:f.folder.name, meta_label:f.folder.meta_label, parentId:parent||null });
+    } });
     token = r.json&&r.json.next_page_token; if(!token) break;
   }
   siteCache = { at:Date.now(), sites:out };
@@ -788,6 +791,49 @@ app.post("/api/admin/add-action", requireAdmin, async (req,res)=>{
      label_ids:labels.map(n=>labelMap[n]), references:[{ type:"INCIDENT", id:issueId }], collaborators, suppress_create_notifications:true,
      created_at: createdAt && !isNaN(Date.parse(createdAt)) ? new Date(createdAt).toISOString() : undefined });
   res.status(act.ok?200:502).json({ ok:act.ok, status:act.status, message:act.message, actionId:act.json&&act.json.action_id, title:issue.title, site:site?site.name:null });
+});
+
+// ── Sites (rooms): add, rename, remove
+const normName = x => String(x||"").toLowerCase().replace(/[^a-z0-9]/g,"");
+async function siteCaseCount(siteName){
+  const issues = await pullFeed("/feed/issues").catch(()=>[]);
+  return issues.filter(i=>i.site_name===siteName).length;
+}
+app.post("/api/admin/site/add", requireAdmin, async (req,res)=>{
+  const { office, room } = req.body||{};
+  if (!CONFIG.offices.includes(office) || !room) return res.status(400).json({ error:"office must be one of the 17 offices; room required" });
+  const name = `${office} - ${String(room).trim()}`;
+  const sites = await getSites();
+  const clash = sites.find(x=>normName(x.name)===normName(name));
+  if (clash) return res.status(409).json({ error:"Site already exists", site:clash });
+  const siblings = sites.filter(x=>normName(x.name).startsWith(normName(office)));
+  const parentCounts = {}; siblings.forEach(x=>{ if(x.parentId) parentCounts[x.parentId]=(parentCounts[x.parentId]||0)+1; });
+  const parentId = Object.entries(parentCounts).sort((a,b)=>b[1]-a[1])[0]?.[0];
+  const meta_label = siblings[0]?.meta_label || "location";
+  const r = await scCall("POST","/directory/v1/folder",{ name, meta_label, parent_id:parentId||undefined });
+  siteCache.at = 0;
+  res.status(r.ok?200:502).json({ ok:r.ok, status:r.status, message:r.message, site:r.json&&r.json.folder?{ id:r.json.folder.id, name:r.json.folder.name }:null, parentId:parentId||null, meta_label });
+});
+app.post("/api/admin/site/rename", requireAdmin, async (req,res)=>{
+  const { siteId, newName } = req.body||{};
+  if (!siteId || !newName) return res.status(400).json({ error:"siteId and newName required" });
+  const sites = await getSites();
+  const site = sites.find(x=>x.id===siteId); if (!site) return res.status(404).json({ error:"Site not found" });
+  let r = await scCall("PATCH",`/directory/v1/folder/${siteId}`,{ name:{ val:newName } });
+  if (!r.ok) r = await scCall("PATCH",`/directory/v1/folder/${siteId}`,{ name:newName });
+  siteCache.at = 0;
+  res.status(r.ok?200:502).json({ ok:r.ok, status:r.status, message:r.message, from:site.name, to:newName });
+});
+// Removal is irreversible in SC: refuses if the site has any cases unless force:true
+app.post("/api/admin/site/remove", requireAdmin, async (req,res)=>{
+  const { siteId, force=false } = req.body||{};
+  const sites = await getSites();
+  const site = sites.find(x=>x.id===siteId); if (!site) return res.status(404).json({ error:"Site not found" });
+  const cases = await siteCaseCount(site.name);
+  if (cases && !force) return res.status(409).json({ error:`${site.name} has ${cases} case(s); rename it instead, or pass force:true`, cases });
+  const r = await scCall("DELETE",`/directory/v1/folders?folder_ids=${encodeURIComponent(siteId)}`);
+  siteCache.at = 0;
+  res.status(r.ok?200:502).json({ ok:r.ok, status:r.status, message:r.message, removed:site.name, cases });
 });
 
 app.use(express.static(path.join(__dirname,"public")));
