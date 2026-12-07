@@ -637,6 +637,46 @@ app.get("/api/sc-probe", async (req,res)=>{
   }
   res.json({ checkedAt: new Date().toISOString(), results: out });
 });
+/* ── SafetyCulture self-test (temporary)
+   Creates ONE test Issue + linked Action, reads both back, then deletes both.
+   Self-cleaning and rate-limited, as this repo is public. Remove once confirmed. */
+let lastSelfTest = 0;
+app.post("/api/sc-selftest", async (req,res)=>{
+  if (!SC_TOKEN) return res.json({ error:"No SC_API_TOKEN set" });
+  if (Date.now() - lastSelfTest < 5*60*1000) return res.status(429).json({ error:"Self-test ran in the last 5 minutes" });
+  lastSelfTest = Date.now();
+  const H = { Authorization:`Bearer ${SC_TOKEN}`, Accept:"application/json", "Content-Type":"application/json" };
+  const call = async (method, p, body) => {
+    const r = await fetch(`${SC_BASE}${p}`, { method, headers:H, body: body ? JSON.stringify(body) : undefined });
+    const t = await r.text(); let j = null; try { j = JSON.parse(t); } catch {}
+    return { status:r.status, json:j, text:t.slice(0,200) };
+  };
+  const steps = []; let incidentId = null, actionId = null;
+  const note = (step, r, extra={}) => steps.push({ step, status:r.status, message:(r.json&&r.json.message)||"", ...extra });
+  try {
+    const now = new Date().toISOString();
+    const ci = await call("POST","/tasks/v1/incidents",{ title:"TEST – Claude API – please ignore", category_id:CONFIG.issueCategoryId, description:"Automated API test. Deleted automatically within seconds.", occurred_at:now });
+    incidentId = ci.json && ci.json.incident_id; note("create issue", ci, { id:incidentId });
+    if (incidentId) {
+      const gi = await call("GET",`/tasks/v1/incident/${incidentId}`);
+      const inc = gi.json && (gi.json.incident || gi.json);
+      note("read issue back", gi, { title: inc && inc.title, unique_id: inc && inc.unique_id, occurred_at: inc && inc.occurred_at });
+      const ca = await call("POST","/tasks/v1/actions",{ title:"TEST – Claude API action – please ignore", description:"Automated API test. Deleted automatically within seconds.", references:[{ type:"INCIDENT", id:incidentId }], suppress_create_notifications:true });
+      actionId = ca.json && ca.json.action_id; note("create linked action", ca, { id:actionId });
+      if (actionId) {
+        const ga = await call("GET",`/tasks/v1/actions/${actionId}`);
+        const a = ga.json && (ga.json.action || ga.json.task || ga.json);
+        const refs = (a && (a.references || (a.task && a.task.references))) || [];
+        note("read action back", ga, { title: a && (a.title || (a.task && a.task.title)), linkedToIssue: JSON.stringify(refs).includes(incidentId) });
+      }
+    }
+  } catch (e) { steps.push({ step:"error", message:e.message }); }
+  finally {
+    if (actionId)   { const d = await call("POST","/tasks/v1/actions/delete",{ ids:[actionId] }); note("delete action", d); }
+    if (incidentId) { const d = await call("POST","/tasks/v1/incidents/delete",{ ids:[incidentId] }); note("delete issue", d); }
+  }
+  res.json({ ranAt:new Date().toISOString(), steps });
+});
 app.use(express.static(path.join(__dirname,"public")));
 app.get("*",(req,res)=>res.sendFile(path.join(__dirname,"public","index.html")));
 loadImprovements().then(list=>{
