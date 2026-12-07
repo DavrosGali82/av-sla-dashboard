@@ -684,9 +684,14 @@ app.get("/api/admin/case", requireAdmin, async (req,res)=>{
 
 // Close a case: add labels to the action, mark action Complete, mark issue Resolved
 app.post("/api/admin/close", requireAdmin, async (req,res)=>{
-  const { issueId, actionId, addLabels=[] } = req.body||{};
-  if (!issueId || !actionId) return res.status(400).json({ error:"issueId and actionId required" });
+  const { issueId, actionId, addLabels=[], completedAt } = req.body||{};
+  if (!issueId) return res.status(400).json({ error:"issueId required" });
+  const when = completedAt && !isNaN(Date.parse(completedAt)) ? new Date(completedAt).toISOString() : new Date().toISOString();
   const steps = [];
+  if (!actionId) {
+    const i = await scCall("PUT",`/tasks/v1/incidents/${issueId}/status`,{ status_id:SC_STATUS.issueResolved, modified_at:when });
+    return res.json({ ok:i.ok, steps:[{ step:"issue → Resolved", status:i.status, message:i.message }] });
+  }
   const [actions, labelMap] = await Promise.all([ pullFeed("/feed/actions").catch(()=>[]), getLabelMap() ]);
   const act = actions.find(a=>(a.id||a.action_id||a.task_id)===actionId);
   if (!act) return res.status(404).json({ error:"Action not found in feed" });
@@ -694,7 +699,7 @@ app.post("/api/admin/close", requireAdmin, async (req,res)=>{
   if (missing.length) return res.status(400).json({ error:"Unknown label(s): "+missing.join(", ") });
   const current = rawLabels(act.action_label).map(l=>l.id||labelMap[l.name]).filter(Boolean);
   const wanted = [...new Set([...current, ...addLabels.map(n=>labelMap[n])])];
-  const now = new Date().toISOString();
+  const now = when;
   const l = await scCall("PUT",`/tasks/v1/actions/${actionId}/label`,{ label_ids:wanted, modified_at:now }); steps.push({ step:"set action labels", status:l.status, message:l.message, labels:wanted.length });
   if (l.ok) { const a = await scCall("PUT",`/tasks/v1/actions/${actionId}/status`,{ status_id:SC_STATUS.actionComplete, modified_at:now }); steps.push({ step:"action → Complete", status:a.status, message:a.message }); }
   if (steps.every(s=>s.status<300)) { const i = await scCall("PUT",`/tasks/v1/incidents/${issueId}/status`,{ status_id:SC_STATUS.issueResolved, modified_at:now }); steps.push({ step:"issue → Resolved", status:i.status, message:i.message }); }
@@ -707,6 +712,63 @@ app.post("/api/admin/occurred-at", requireAdmin, async (req,res)=>{
   if (!issueId || !occurredAt || isNaN(Date.parse(occurredAt))) return res.status(400).json({ error:"issueId and a valid occurredAt required" });
   const r = await scCall("PUT",`/tasks/v1/incidents/${issueId}/occurred_at`,{ occurred_at:new Date(occurredAt).toISOString(), modified_at:new Date().toISOString() });
   res.status(r.ok?200:502).json({ ok:r.ok, status:r.status, message:r.message });
+});
+
+// ── Lookups: sites (rooms), labels, a user's SC id
+let siteCache = { at:0, sites:[] };
+async function getSites(){
+  if (Date.now()-siteCache.at < 10*60*1000 && siteCache.sites.length) return siteCache.sites;
+  const out=[]; let token="";
+  for (let i=0;i<5;i++){
+    const r = await scCall("POST","/directory/v1/folders/search",{ limit:1500, page_token:token||undefined, only_leaf_nodes:true });
+    ((r.json&&r.json.folders)||[]).forEach(f=>{ if(f.folder&&!f.folder.deleted) out.push({ id:f.folder.id, name:f.folder.name }); });
+    token = r.json&&r.json.next_page_token; if(!token) break;
+  }
+  siteCache = { at:Date.now(), sites:out };
+  return out;
+}
+function findSite(sites, office, room){
+  const norm = x => String(x||"").toLowerCase().replace(/[^a-z0-9]/g,"");
+  const o = norm(office), rm = norm(room);
+  const inOffice = sites.filter(s=>norm(s.name).startsWith(o));
+  if (rm) { const hit = inOffice.find(s=>norm(s.name)===o+rm) || inOffice.find(s=>norm(s.name).includes(rm)); if (hit) return hit; }
+  return inOffice.find(s=>norm(s.name)===o+"site") || null;
+}
+async function findUserId(email){
+  const r = await scCall("POST","/users/search",{ email:[email] });
+  const u = r.json&&r.json.users&&r.json.users[0];
+  return { id:u?u.id:null, status:r.status, message:r.message };
+}
+app.get("/api/admin/lookups", requireAdmin, async (req,res)=>{
+  const [sites, labels, user] = await Promise.all([ getSites(), getLabelMap(), req.query.email?findUserId(String(req.query.email)):Promise.resolve(null) ]);
+  res.json({ sites, labels, user });
+});
+
+// ── Create a case: Issue + linked Action (fault label, assignee)
+app.post("/api/admin/create", requireAdmin, async (req,res)=>{
+  const { ref, summary, office, room, description="", occurredAt, fault, assigneeEmail } = req.body||{};
+  if (!/^F\d{5,}$/.test(String(ref||""))) return res.status(400).json({ error:"ref must look like F2687461" });
+  if (!summary || !office || !occurredAt || isNaN(Date.parse(occurredAt))) return res.status(400).json({ error:"summary, office and a valid occurredAt are required" });
+  if (!FAULTS.includes(fault)) return res.status(400).json({ error:"fault must be one of "+FAULTS.join(", ") });
+  const issues = await pullFeed("/feed/issues").catch(()=>[]);
+  const dupe = issues.find(i=>(i.title||"").toUpperCase().includes(ref));
+  if (dupe) return res.status(409).json({ error:`${ref} already exists in SafetyCulture`, issueId:dupe.id, title:dupe.title });
+  const [sites, labelMap] = await Promise.all([ getSites(), getLabelMap() ]);
+  const site = findSite(sites, office, room);
+  const title = `${ref} - ${summary}`.slice(0,255);
+  const steps = [];
+  const inc = await scCall("POST","/tasks/v1/incidents/submit",{ title, category_id:CONFIG.issueCategoryId, occurred_at:new Date(occurredAt).toISOString(),
+                 description:description.slice(0,500), site_id: site?site.id:undefined });
+  const incidentId = inc.json&&inc.json.incident_id;
+  steps.push({ step:"create issue", status:inc.status, message:inc.message, id:incidentId, unique_id:inc.json&&inc.json.unique_id });
+  if (!incidentId) return res.status(502).json({ ok:false, steps });
+  let collaborators;
+  if (assigneeEmail) { const u = await findUserId(assigneeEmail); if (u.id) collaborators=[{ collaborator_id:u.id, collaborator_type:"USER", assigned_role:"ASSIGNEE" }]; else steps.push({ step:"find assignee", status:u.status, message:u.message||"user not found" }); }
+  const act = await scCall("POST","/tasks/v1/actions",{ title, description, site_id: site?site.id:undefined, label_ids:[labelMap[fault]].filter(Boolean),
+                 references:[{ type:"INCIDENT", id:incidentId }], collaborators });
+  const actionId = act.json&&act.json.action_id;
+  steps.push({ step:"create linked action", status:act.status, message:act.message, id:actionId });
+  res.json({ ok: !!(incidentId&&actionId), site: site?site.name:"(no site matched)", title, incidentId, actionId, steps });
 });
 
 app.use(express.static(path.join(__dirname,"public")));
