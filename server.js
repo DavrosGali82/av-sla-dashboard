@@ -682,6 +682,14 @@ app.post("/api/admin/close", requireAdmin, async (req,res)=>{
   res.json({ ok: steps.every(s=>s.status<300), steps });
 });
 
+// Correct an issue's client contact time (occurred_at)
+app.post("/api/admin/occurred-at", requireAdmin, async (req,res)=>{
+  const { issueId, occurredAt } = req.body||{};
+  if (!issueId || !occurredAt || isNaN(Date.parse(occurredAt))) return res.status(400).json({ error:"issueId and a valid occurredAt required" });
+  const r = await scCall("PUT",`/tasks/v1/incidents/${issueId}/occurred_at`,{ occurred_at:new Date(occurredAt).toISOString(), modified_at:new Date().toISOString() });
+  res.status(r.ok?200:502).json({ ok:r.ok, status:r.status, message:r.message });
+});
+
 app.use(express.static(path.join(__dirname,"public")));
 app.get("*",(req,res)=>res.sendFile(path.join(__dirname,"public","index.html")));
 loadImprovements().then(list=>{
