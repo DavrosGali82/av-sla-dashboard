@@ -9,15 +9,73 @@ const PORT = process.env.PORT || 3000;
 const SC_TOKEN = process.env.SC_API_TOKEN || "";
 const SC_BASE = "https://api.safetyculture.io";
 
+/* ── Improvements storage
+   Render's free plan wipes the local disk on every redeploy, so when
+   GIST_ID + GITHUB_TOKEN are set the list is kept in a private GitHub Gist
+   (versioned, survives redeploys). Without them it falls back to the local
+   file, exactly as before. */
 const IMPROVEMENTS_FILE = path.join(__dirname, "data", "improvements.json");
-function loadImprovements() {
+const GIST_ID = process.env.GIST_ID || "";
+const GITHUB_TOKEN = process.env.GITHUB_TOKEN || "";
+const GIST_FILE = "improvements.json";
+const useGist = !!(GIST_ID && GITHUB_TOKEN);
+let storageStatus = { mode: useGist ? "gist" : "local", lastSaveOk: null, lastError: null };
+
+const gistHeaders = () => ({
+  "Authorization": `Bearer ${GITHUB_TOKEN}`,
+  "Accept": "application/vnd.github+json",
+  "X-GitHub-Api-Version": "2022-11-28",
+  "User-Agent": "av-sla-dashboard",
+});
+
+function loadLocalImprovements() {
   try { if (existsSync(IMPROVEMENTS_FILE)) return JSON.parse(readFileSync(IMPROVEMENTS_FILE, "utf8")); } catch {}
   return [];
 }
+
+async function loadImprovements() {
+  if (!useGist) return loadLocalImprovements();
+  try {
+    const r = await fetch(`https://api.github.com/gists/${GIST_ID}`, { headers: gistHeaders() });
+    if (!r.ok) throw new Error(`Gist read failed: HTTP ${r.status}`);
+    const g = await r.json();
+    const f = g.files && g.files[GIST_FILE];
+    if (!f || !f.content || !f.content.trim() || f.content.trim() === "[]") {
+      // Empty gist: seed it from the copy in the repo so nothing is lost.
+      const seed = loadLocalImprovements();
+      if (seed.length) await pushToGist(seed);
+      return seed;
+    }
+    let content = f.content;
+    if (f.truncated && f.raw_url) content = await (await fetch(f.raw_url, { headers: gistHeaders() })).text();
+    return JSON.parse(content);
+  } catch (e) {
+    console.error("Improvements: could not read gist, using local file.", e.message);
+    storageStatus.lastError = e.message;
+    return loadLocalImprovements();
+  }
+}
+
+async function pushToGist(data) {
+  const r = await fetch(`https://api.github.com/gists/${GIST_ID}`, {
+    method: "PATCH",
+    headers: { ...gistHeaders(), "Content-Type": "application/json" },
+    body: JSON.stringify({ files: { [GIST_FILE]: { content: JSON.stringify(data, null, 2) } } }),
+  });
+  if (!r.ok) throw new Error(`Gist save failed: HTTP ${r.status}`);
+}
+
+// Saves run one at a time, always writing the latest list.
+let saveChain = Promise.resolve();
 function saveImprovements(data) {
   try { writeFileSync(IMPROVEMENTS_FILE, JSON.stringify(data, null, 2)); } catch {}
+  if (!useGist) return saveChain;
+  saveChain = saveChain.then(() => pushToGist(improvements))
+    .then(() => { storageStatus.lastSaveOk = new Date().toISOString(); storageStatus.lastError = null; })
+    .catch(e => { console.error("Improvements:", e.message); storageStatus.lastError = e.message; });
+  return saveChain;
 }
-let improvements = loadImprovements();
+let improvements = [];
 
 let bankHolidays = new Set();
 let bhLoaded = false;
@@ -551,9 +609,13 @@ app.get("/api/report", async (req,res)=>{
   } catch(err) { console.error(err); res.json({error:err.message,fallback:buildSampleReport(m)}); }
 });
 app.get("/api/improvements",        (req,res)=>res.json(improvements));
+app.get("/api/improvements-storage",(req,res)=>res.json(storageStatus));
 app.post("/api/improvements",       (req,res)=>{ const item={...req.body,id:"imp-"+Date.now()}; improvements.push(item); saveImprovements(improvements); res.json(item); });
 app.put("/api/improvements/:id",    (req,res)=>{ const idx=improvements.findIndex(i=>i.id===req.params.id); if(idx===-1)return res.status(404).json({error:"Not found"}); improvements[idx]={...improvements[idx],...req.body}; saveImprovements(improvements); res.json(improvements[idx]); });
 app.delete("/api/improvements/:id", (req,res)=>{ improvements=improvements.filter(i=>i.id!==req.params.id); saveImprovements(improvements); res.json({ok:true}); });
 app.use(express.static(path.join(__dirname,"public")));
 app.get("*",(req,res)=>res.sendFile(path.join(__dirname,"public","index.html")));
-app.listen(PORT,()=>console.log(`AV Dashboard on port ${PORT} — ${SC_TOKEN?"LIVE":"SAMPLE DATA"}`));
+loadImprovements().then(list=>{
+  improvements = Array.isArray(list) ? list : [];
+  app.listen(PORT,()=>console.log(`AV Dashboard on port ${PORT} — ${SC_TOKEN?"LIVE":"SAMPLE DATA"} — improvements: ${storageStatus.mode} (${improvements.length})`));
+});
