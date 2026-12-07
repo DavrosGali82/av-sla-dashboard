@@ -93,10 +93,20 @@ tr:hover td{background:#fafafa;}
 .close-btn{background:none;border:none;font-size:22px;cursor:pointer;color:var(--grey);}
 
 canvas{max-height:240px;}
+body.printing .page{display:block;}
+.print-img{display:none;width:100%;height:auto;max-height:240px;object-fit:contain;}
 @media print{
   .hdr-right,.tabs,.banner.noprint,.noprint{display:none!important;}
-  .page{display:block!important;padding:0;}
+  .page{display:block!important;padding:0;break-before:page;}
+  .page:first-child{break-before:auto;}
   .card{break-inside:avoid;box-shadow:none;}
+  .g21{display:block;}
+  .g21>.card+.card{margin-top:14px;}
+  .card:has(table){break-inside:auto;}
+  tr{break-inside:avoid;}
+  .card-title{break-after:avoid;}
+  body.printing canvas{display:none!important;}
+  body.printing .print-img{display:block;}
 }
 </style>
 </head>
@@ -111,7 +121,7 @@ canvas{max-height:240px;}
   <div class="hdr-right">
     <select id="monthPicker" onchange="onMonthChange()" style="background:rgba(255,255,255,.15);color:#fff;border:none;border-radius:8px;padding:8px 12px;font-weight:600;font-size:12px;cursor:pointer"></select>
     <button class="btn-reload" onclick="reload()">↺ Refresh</button>
-    <button class="btn-pdf" onclick="window.print()">⤓ Download PDF</button>
+    <button class="btn-pdf" onclick="printReport()">⤓ Download PDF</button>
   </div>
 </header>
 
@@ -851,6 +861,42 @@ function drawMetricsCharts(){
     borderColor:FC[f],tension:.3,spanGaps:true
   }))},{plugins:{legend:{position:"bottom"}},scales:{y:{beginAtZero:true}}});
 }
+
+/* ── print / PDF
+   Charts are only drawn when a tab is opened, and Chart.js canvases often
+   print blank. So before printing: show every page, draw every chart with
+   animation off, and swap each canvas for a still image. Undo afterwards. */
+let printPrepared=false;
+function preparePrint(){
+  if(printPrepared||!R) return;
+  printPrepared=true;
+  document.body.classList.add("printing");
+  const prevAnim=Chart.defaults.animation;
+  Chart.defaults.animation=false;
+  PAGES.forEach(p=>drawChartsForPage(p.id));
+  Chart.defaults.animation=prevAnim;
+  Object.values(charts).forEach(ch=>{
+    if(!ch||!ch.canvas) return;
+    ch.resize(); ch.update("none");
+    const img=document.createElement("img");
+    img.className="print-img";
+    img.src=ch.toBase64Image("image/png",1);
+    ch.canvas.insertAdjacentElement("afterend",img);
+  });
+}
+function cleanupPrint(){
+  if(!printPrepared) return;
+  printPrepared=false;
+  document.querySelectorAll(".print-img").forEach(i=>i.remove());
+  document.body.classList.remove("printing");
+  Object.values(charts).forEach(ch=>{ try{ch.resize();}catch(e){} });
+}
+function printReport(){
+  preparePrint();
+  setTimeout(()=>window.print(),300);
+}
+window.addEventListener("beforeprint",preparePrint);
+window.addEventListener("afterprint",cleanupPrint);
 
 /* ── bootstrap */
 initNav();
