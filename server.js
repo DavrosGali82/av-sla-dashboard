@@ -613,6 +613,30 @@ app.get("/api/improvements-storage",(req,res)=>res.json(storageStatus));
 app.post("/api/improvements",       (req,res)=>{ const item={...req.body,id:"imp-"+Date.now()}; improvements.push(item); saveImprovements(improvements); res.json(item); });
 app.put("/api/improvements/:id",    (req,res)=>{ const idx=improvements.findIndex(i=>i.id===req.params.id); if(idx===-1)return res.status(404).json({error:"Not found"}); improvements[idx]={...improvements[idx],...req.body}; saveImprovements(improvements); res.json(improvements[idx]); });
 app.delete("/api/improvements/:id", (req,res)=>{ improvements=improvements.filter(i=>i.id!==req.params.id); saveImprovements(improvements); res.json({ok:true}); });
+/* ── SafetyCulture write-access check (creates nothing)
+   Sends deliberately empty create requests. A 400 "title required" style
+   answer means the token may create; 401/403 means it may not. */
+app.get("/api/sc-probe", async (req,res)=>{
+  if (!SC_TOKEN) return res.json({ error: "No SC_API_TOKEN set" });
+  const H = { Authorization:`Bearer ${SC_TOKEN}`, Accept:"application/json", "Content-Type":"application/json" };
+  const tests = [
+    { name:"read: issue categories",      method:"GET",  path:"/tasks/v1/incidents/categories" },
+    { name:"read: list issues",           method:"POST", path:"/tasks/v1/incidents/list", body:{ page_size:1 } },
+    { name:"create issue (empty body)",   method:"POST", path:"/tasks/v1/incidents", body:{} },
+    { name:"create action (empty body)",  method:"POST", path:"/tasks/v1/actions", body:{} },
+  ];
+  const out = [];
+  for (const t of tests) {
+    try {
+      const r = await fetch(`${SC_BASE}${t.path}`, { method:t.method, headers:H, body: t.body ? JSON.stringify(t.body) : undefined });
+      let txt = await r.text();
+      let msg = "";
+      try { const j = JSON.parse(txt); msg = j.message || j.error || j.code || ""; } catch { msg = txt.slice(0,120); }
+      out.push({ test:t.name, path:t.path, status:r.status, message:String(msg).slice(0,160) });
+    } catch (e) { out.push({ test:t.name, path:t.path, status:"fetch-failed", message:e.message }); }
+  }
+  res.json({ checkedAt: new Date().toISOString(), results: out });
+});
 app.use(express.static(path.join(__dirname,"public")));
 app.get("*",(req,res)=>res.sendFile(path.join(__dirname,"public","index.html")));
 loadImprovements().then(list=>{
