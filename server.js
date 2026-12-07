@@ -732,7 +732,7 @@ function findSite(sites, office, room){
   const o = norm(office), rm = norm(room);
   const inOffice = sites.filter(s=>norm(s.name).startsWith(o));
   if (rm) { const hit = inOffice.find(s=>norm(s.name)===o+rm) || inOffice.find(s=>norm(s.name).includes(rm)); if (hit) return hit; }
-  return inOffice.find(s=>norm(s.name)===o+"site") || null;
+  return inOffice.find(s=>norm(s.name)===o+"site") || inOffice.find(s=>norm(s.name)===o+"office") || null;
 }
 async function findUserId(email){
   const r = await scCall("POST","/users/search",{ email:[email] });
@@ -765,6 +765,7 @@ app.post("/api/admin/create", requireAdmin, async (req,res)=>{
   let collaborators;
   if (assigneeEmail) { const u = await findUserId(assigneeEmail); if (u.id) collaborators=[{ collaborator_id:u.id, collaborator_type:"USER", assigned_role:"ASSIGNEE" }]; else steps.push({ step:"find assignee", status:u.status, message:u.message||"user not found" }); }
   const act = await scCall("POST","/tasks/v1/actions",{ title, description, site_id: site?site.id:undefined, label_ids:[labelMap[fault]].filter(Boolean),
+                 created_at: req.body.actionCreatedAt && !isNaN(Date.parse(req.body.actionCreatedAt)) ? new Date(req.body.actionCreatedAt).toISOString() : undefined,
                  references:[{ type:"INCIDENT", id:incidentId }], collaborators });
   const actionId = act.json&&act.json.action_id;
   steps.push({ step:"create linked action", status:act.status, message:act.message, id:actionId });
