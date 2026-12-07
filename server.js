@@ -280,7 +280,8 @@ async function buildLiveReport(reportingMonthKey=null) {
     const isClosed    = !!(resolvedAt || issue.status === "CLOSED" || issue.completed_at);
     const closedAt    = issue.completed_at || resolvedAt || null;
     const responseHrs  = businessHoursBetween(occurredAt, respondedAt);
-    const siteVisitHrs = siteVisitAt ? businessHoursBetween(occurredAt, siteVisitAt) : null;
+    // Remote-resolved cases had no site visit, so no time-to-site
+    const siteVisitHrs = (siteVisitAt && !remoteResolution) ? businessHoursBetween(occurredAt, siteVisitAt) : null;
     const resolutionHrs = resolvedAt ? businessHoursBetween(occurredAt, resolvedAt) : null;
     return { id:issue.id, title:issue.title||"Issue", fault, contactMethod:"Unknown",
              status:isClosed?"Closed":"Open", occurredAt, respondedAt, siteVisitAt, closedAt,
@@ -770,6 +771,23 @@ app.post("/api/admin/create", requireAdmin, async (req,res)=>{
   const actionId = act.json&&act.json.action_id;
   steps.push({ step:"create linked action", status:act.status, message:act.message, id:actionId });
   res.json({ ok: !!(incidentId&&actionId), site: site?site.name:"(no site matched)", title, incidentId, actionId, steps });
+});
+
+// Add a linked Action to an existing Issue (e.g. one logged without an Action)
+app.post("/api/admin/add-action", requireAdmin, async (req,res)=>{
+  const { issueId, labels=[], createdAt, assigneeEmail, description="" } = req.body||{};
+  if (!issueId) return res.status(400).json({ error:"issueId required" });
+  const [issues, sites, labelMap] = await Promise.all([ pullFeed("/feed/issues").catch(()=>[]), getSites(), getLabelMap() ]);
+  const issue = issues.find(i=>i.id===issueId);
+  if (!issue) return res.status(404).json({ error:"Issue not found" });
+  const missing = labels.filter(n=>!labelMap[n]); if (missing.length) return res.status(400).json({ error:"Unknown label(s): "+missing.join(", ") });
+  const site = sites.find(x=>x.name===issue.site_name);
+  let collaborators;
+  if (assigneeEmail) { const u = await findUserId(assigneeEmail); if (u.id) collaborators=[{ collaborator_id:u.id, collaborator_type:"USER", assigned_role:"ASSIGNEE" }]; }
+  const act = await scCall("POST","/tasks/v1/actions",{ title:issue.title, description, site_id:site?site.id:undefined,
+     label_ids:labels.map(n=>labelMap[n]), references:[{ type:"INCIDENT", id:issueId }], collaborators, suppress_create_notifications:true,
+     created_at: createdAt && !isNaN(Date.parse(createdAt)) ? new Date(createdAt).toISOString() : undefined });
+  res.status(act.ok?200:502).json({ ok:act.ok, status:act.status, message:act.message, actionId:act.json&&act.json.action_id, title:issue.title, site:site?site.name:null });
 });
 
 app.use(express.static(path.join(__dirname,"public")));
