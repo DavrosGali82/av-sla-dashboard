@@ -1,4 +1,5 @@
 import express from "express";
+import crypto from "crypto";
 import path from "path";
 import { fileURLToPath } from "url";
 import { readFileSync, writeFileSync, existsSync } from "fs";
@@ -613,6 +614,74 @@ app.get("/api/improvements-storage",(req,res)=>res.json(storageStatus));
 app.post("/api/improvements",       (req,res)=>{ const item={...req.body,id:"imp-"+Date.now()}; improvements.push(item); saveImprovements(improvements); res.json(item); });
 app.put("/api/improvements/:id",    (req,res)=>{ const idx=improvements.findIndex(i=>i.id===req.params.id); if(idx===-1)return res.status(404).json({error:"Not found"}); improvements[idx]={...improvements[idx],...req.body}; saveImprovements(improvements); res.json(improvements[idx]); });
 app.delete("/api/improvements/:id", (req,res)=>{ improvements=improvements.filter(i=>i.id!==req.params.id); saveImprovements(improvements); res.json({ok:true}); });
+/* ── Admin API (Claude-operated case logging)
+   Every route needs header x-admin-key matching the ADMIN_KEY env var.
+   Disabled entirely if ADMIN_KEY is not set. The repo is public, so never
+   add an unprotected write route. */
+const ADMIN_KEY = process.env.ADMIN_KEY || "";
+const SC_STATUS = {
+  actionToDo:"17e793a1-26a3-4ecd-99ca-f38ecc6eaa2e", actionInProgress:"20ce0cb1-387a-47d4-8c34-bc6fd3be0e27",
+  actionComplete:"7223d809-553e-4714-a038-62dc98f3fbf3", issueOpen:"547ed646-5e34-4732-bb54-a199d304368a",
+  issueResolved:"450484b1-56cd-4784-9b49-a3cf97d0c0ad",
+};
+function requireAdmin(req,res,next){
+  if (!ADMIN_KEY) return res.status(503).json({ error:"Admin API disabled (ADMIN_KEY not set)" });
+  const got = Buffer.from(String(req.get("x-admin-key")||"")); const want = Buffer.from(ADMIN_KEY);
+  if (got.length!==want.length || !crypto.timingSafeEqual(got,want)) return res.status(401).json({ error:"Unauthorised" });
+  next();
+}
+async function scCall(method, p, body){
+  const r = await fetch(`${SC_BASE}${p}`, { method, headers:{ Authorization:`Bearer ${SC_TOKEN}`, Accept:"application/json", "Content-Type":"application/json" }, body: body?JSON.stringify(body):undefined });
+  const t = await r.text(); let j=null; try{ j=JSON.parse(t); }catch{}
+  return { ok:r.ok, status:r.status, json:j, message:(j&&j.message)||(r.ok?"":t.slice(0,200)) };
+}
+async function getLabelMap(){
+  const r = await scCall("GET","/tasks/v1/customer_configuration/action_labels");
+  const m = {}; ((r.json&&r.json.labels)||[]).forEach(l=>{ m[l.label_name]=l.label_id; });
+  return m;
+}
+function rawLabels(labelStr){
+  // returns [{id,name}] from the feed's pipe-separated label string
+  if (!labelStr) return [];
+  try { const arr = JSON.parse("[" + labelStr.split("}|{").join("},{").replace(/\|/g, ",") + "]");
+        return arr.map(l=>({ id:l.label_id||l.labelId||l.id||null, name:l.label_name||l.labelName||"" })); }
+  catch { return parseActionLabels(labelStr).map(n=>({ id:null, name:n })); }
+}
+
+// Look up a case by F-number: the issue(s), matched action(s) and the label list
+app.get("/api/admin/case", requireAdmin, async (req,res)=>{
+  const ref = String(req.query.ref||"").trim().toUpperCase();
+  if (!/^F\d{5,}$/.test(ref)) return res.status(400).json({ error:"ref must look like F2687461" });
+  const [issues, actions, labelMap] = await Promise.all([ pullFeed("/feed/issues").catch(()=>[]), pullFeed("/feed/actions").catch(()=>[]), getLabelMap() ]);
+  const hits = issues.filter(i=>(i.title||"").toUpperCase().includes(ref));
+  res.json({
+    ref,
+    issues: hits.map(i=>({ id:i.id, title:i.title, status:i.status, site:i.site_name, category_ok:i.category_id===CONFIG.issueCategoryId,
+                           occurred_at:i.occurred_at, created_at:i.created_at, completed_at:i.completed_at||null,
+                           actions: matchIssueToActions(i, actions).map(a=>({ id:a.id||a.action_id||a.task_id, title:a.title, status:a.status, labels:rawLabels(a.action_label), completed_at:a.completed_at||null })) })),
+    availableLabels: Object.keys(labelMap),
+  });
+});
+
+// Close a case: add labels to the action, mark action Complete, mark issue Resolved
+app.post("/api/admin/close", requireAdmin, async (req,res)=>{
+  const { issueId, actionId, addLabels=[] } = req.body||{};
+  if (!issueId || !actionId) return res.status(400).json({ error:"issueId and actionId required" });
+  const steps = [];
+  const [actions, labelMap] = await Promise.all([ pullFeed("/feed/actions").catch(()=>[]), getLabelMap() ]);
+  const act = actions.find(a=>(a.id||a.action_id||a.task_id)===actionId);
+  if (!act) return res.status(404).json({ error:"Action not found in feed" });
+  const missing = addLabels.filter(n=>!labelMap[n]);
+  if (missing.length) return res.status(400).json({ error:"Unknown label(s): "+missing.join(", ") });
+  const current = rawLabels(act.action_label).map(l=>l.id||labelMap[l.name]).filter(Boolean);
+  const wanted = [...new Set([...current, ...addLabels.map(n=>labelMap[n])])];
+  const now = new Date().toISOString();
+  const l = await scCall("PUT",`/tasks/v1/actions/${actionId}/label`,{ label_ids:wanted, modified_at:now }); steps.push({ step:"set action labels", status:l.status, message:l.message, labels:wanted.length });
+  if (l.ok) { const a = await scCall("PUT",`/tasks/v1/actions/${actionId}/status`,{ status_id:SC_STATUS.actionComplete, modified_at:now }); steps.push({ step:"action → Complete", status:a.status, message:a.message }); }
+  if (steps.every(s=>s.status<300)) { const i = await scCall("PUT",`/tasks/v1/incidents/${issueId}/status`,{ status_id:SC_STATUS.issueResolved, modified_at:now }); steps.push({ step:"issue → Resolved", status:i.status, message:i.message }); }
+  res.json({ ok: steps.every(s=>s.status<300), steps });
+});
+
 app.use(express.static(path.join(__dirname,"public")));
 app.get("*",(req,res)=>res.sendFile(path.join(__dirname,"public","index.html")));
 loadImprovements().then(list=>{
