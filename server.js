@@ -195,10 +195,12 @@ function businessHoursBetween(startISO, endISO) {
 const mKey = d => { const x=new Date(d); return `${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,"0")}`; };
 const now  = () => new Date();
 
-function last6Months() {
+function last6Months(anchorKey=null) {
+  // 6 months ending at anchorKey ("YYYY-MM"), or at the current month
+  const base = anchorKey ? new Date(+anchorKey.slice(0,4), +anchorKey.slice(5,7)-1, 1) : now();
   const out = [];
   for (let i=5;i>=0;i--) {
-    const m = new Date(now().getFullYear(), now().getMonth()-i, 1);
+    const m = new Date(base.getFullYear(), base.getMonth()-i, 1);
     out.push({ key:mKey(m), label:m.toLocaleDateString("en-GB",{month:"short",year:"2-digit"}) });
   }
   return out;
@@ -356,9 +358,25 @@ async function buildLiveReport(reportingMonthKey=null) {
 }
 
 function computeMetrics(cases, hcvRows, officeHCVSummary=[], reportingMonthKey=null) {
-  const months = last6Months();
-  const curKey = reportingMonthKey || months[months.length-1].key;
-  const curMonth = months.find(m=>m.key===curKey)||months[months.length-1];
+  // Month picker: everything is a snapshot as at the end of the selected month.
+  const pickerMonths = last6Months();
+  const thisMonthKey = pickerMonths[pickerMonths.length-1].key;
+  const curKey = (reportingMonthKey && /^\d{4}-\d{2}$/.test(reportingMonthKey) && reportingMonthKey <= thisMonthKey) ? reportingMonthKey : thisMonthKey;
+  const isPast = curKey !== thisMonthKey;
+  const months = last6Months(curKey);
+  const curMonth = months[months.length-1];
+  const monthEnd = new Date(+curKey.slice(0,4), +curKey.slice(5,7), 1); // first moment of next month
+  const asAt = isPast ? monthEnd : now();
+  if (isPast) {
+    cases = cases
+      .filter(c => c.respondedAt && new Date(c.respondedAt) < monthEnd)
+      .map(c => (c.closedAt && new Date(c.closedAt) >= monthEnd)
+        ? { ...c, status:"Open", closedAt:null, resolutionHrs:null, resolution:null,
+            remoteResolution:false, siteVisit:false,
+            siteVisitAt: (c.siteVisitAt && new Date(c.siteVisitAt) < monthEnd) ? c.siteVisitAt : null,
+            siteVisitHrs: (c.siteVisitAt && new Date(c.siteVisitAt) < monthEnd) ? c.siteVisitHrs : null }
+        : c);
+  }
   const t = CONFIG.targets;
   const closed    = cases.filter(c=>c.status==="Closed");
   const open      = cases.filter(c=>c.status==="Open");
@@ -470,7 +488,7 @@ function computeMetrics(cases, hcvRows, officeHCVSummary=[], reportingMonthKey=n
   const openCases = open.map(c=>({
     title:c.title, fault:c.fault, room:c.room, office:c.office,
     callReference:c.callReference, created:c.respondedAt,
-    ageHours:c.occurredAt?businessHoursBetween(c.occurredAt,now().toISOString()):null,
+    ageHours:c.occurredAt?businessHoursBetween(c.occurredAt,asAt.toISOString()):null,
     warranty:c.warranty||false, clientDelay:c.clientDelay||false,
   }));
 
@@ -489,7 +507,8 @@ function computeMetrics(cases, hcvRows, officeHCVSummary=[], reportingMonthKey=n
   return {
     meta:{mode:"sample",generatedAt:now().toISOString(),company:CONFIG.companyName,
           monthsLabels:months.map(m=>m.label),monthsKeys:months.map(m=>m.key),
-          reportingMonth:curKey,reportingMonthLabel:curMonth.label,slaRef:"TECHPR-0510"},
+          reportingMonth:curKey,reportingMonthLabel:curMonth.label,slaRef:"TECHPR-0510",
+          isPast,asAt:asAt.toISOString(),pickerKeys:pickerMonths.map(m=>m.key),pickerLabels:pickerMonths.map(m=>m.label)},
     targets:t, responseTargets:CONFIG.responseTargets, callOutAllocationTotal:TOTAL_CALLOUT_ALLOC,
     kpis:{loggedThisMonth:curCases.length,closedThisMonth:curClosed.length,openNow:open.length,roomDownBreaches},
     warrantyThisMonth:curCases.filter(c=>c.warranty).length,

@@ -253,9 +253,10 @@ async function reload(month){
 
   // Populate month picker on first load
   const picker=document.getElementById("monthPicker");
-  if(picker && R.meta.monthsKeys && !picker.options.length){
-    picker.innerHTML=R.meta.monthsKeys.map((k,i)=>
-      `<option value="${k}" ${k===R.meta.monthsKeys[R.meta.monthsKeys.length-1]?"selected":""}>${R.meta.monthsLabels[i]}</option>`
+  const pk=R.meta.pickerKeys||R.meta.monthsKeys, pl=R.meta.pickerLabels||R.meta.monthsLabels;
+  if(picker && pk && !picker.options.length){
+    picker.innerHTML=pk.map((k,i)=>
+      `<option value="${k}" ${k===R.meta.reportingMonth?"selected":""}>${pl[i]}</option>`
     ).join("");
   }
 
@@ -263,7 +264,8 @@ async function reload(month){
   document.getElementById("h-title").textContent=`${R.meta.company} — AV Service Report`;
   document.getElementById("h-sub").textContent=`Reporting period: ${R.meta.reportingMonthLabel||""} · SLA ref: ${R.meta.slaRef}`;
   buildAllPages();
-  drawChartsForPage("summary");
+  const activeTab=document.querySelector(".tab.active");
+  drawChartsForPage(activeTab?activeTab.dataset.id:"summary");
 }
 
 function setBanner(r,err){
@@ -298,8 +300,8 @@ function buildSummary(){
   const kpiDefs=[
     {lab:`Logged (${R.meta.reportingMonthLabel||""})`,val:k.loggedThisMonth,click:()=>showModal(`Cases logged ${R.meta.reportingMonthLabel||""} (${k.loggedThisMonth})`,loggedTable(R.loggedThisMonthCases||[]))},
     {lab:`Closed (${R.meta.reportingMonthLabel||""})`,val:k.closedThisMonth,click:()=>showModal(`Cases closed ${R.meta.reportingMonthLabel||""} (${k.closedThisMonth})`,closedTable(R.closedThisMonthCases||[]))},
-    {lab:"Open now",val:k.openNow,col:k.openNow?WARN:GOOD,click:()=>showModal(`Open cases (${k.openNow})`,openTable(R.openCases||[]))},
-    {lab:"SLA breaches (open)",val:k.roomDownBreaches,col:k.roomDownBreaches?BAD:GOOD},
+    {lab:R.meta.isPast?`Open at end of ${R.meta.reportingMonthLabel}`:"Open now",val:k.openNow,col:k.openNow?WARN:GOOD,click:()=>showModal(`${R.meta.isPast?"Open at end of "+R.meta.reportingMonthLabel:"Open cases"} (${k.openNow})`,openTable(R.openCases||[]))},
+    {lab:R.meta.isPast?`SLA breaches (open, end ${R.meta.reportingMonthLabel})`:"SLA breaches (open)",val:k.roomDownBreaches,col:k.roomDownBreaches?BAD:GOOD},
     {lab:`Warranty (${R.meta.reportingMonthLabel||""})`,val:R.warrantyThisMonth||0,col:"#8a8a8a",click:()=>showModal(`Warranty cases ${R.meta.reportingMonthLabel||""} (${R.warrantyThisMonth||0})`,warrantyTable(R.warrantyThisMonthCases||[]))},
   ];
   kpiDefs.forEach(d=>{
@@ -320,7 +322,7 @@ function buildSummary(){
   const charts1=el("div","g21 gap");
 
   const c1=el("div","card"); c1.innerHTML=`<div class="card-title">Cases logged vs closed — 6 months</div><canvas id="cTrend"></canvas>`;
-  const c2=el("div","card"); c2.innerHTML=`<div class="card-title">Open cases by fault category</div><canvas id="cOpenCat"></canvas>`;
+  const c2=el("div","card"); c2.innerHTML=`<div class="card-title">Open cases by fault category${R.meta.isPast?" — end of "+R.meta.reportingMonthLabel:""}</div><canvas id="cOpenCat"></canvas>`;
   charts1.append(c1,c2); pg.append(charts1);
 
   // Second row: avg resolution trend
@@ -430,7 +432,7 @@ function buildCases(){
 
   // Top rooms + resolution donut
   const r1=el("div","g2 gap");
-  const cr=el("div","card"); cr.innerHTML=`<div class="card-title">Top rooms by closed cases (all time)</div><canvas id="cRooms"></canvas>`;
+  const cr=el("div","card"); cr.innerHTML=`<div class="card-title">Top rooms by closed cases (${R.meta.isPast?"up to "+R.meta.reportingMonthLabel:"all time"})</div><canvas id="cRooms"></canvas>`;
   const cd=el("div","card"); cd.innerHTML=`<div class="card-title">By resolution type</div><canvas id="cRes"></canvas>`;
   r1.append(cr,cd); pg.append(r1);
 
