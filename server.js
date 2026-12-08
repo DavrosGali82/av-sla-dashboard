@@ -836,6 +836,16 @@ app.post("/api/admin/site/remove", requireAdmin, async (req,res)=>{
   res.status(r.ok?200:502).json({ ok:r.ok, status:r.status, message:r.message, removed:site.name, cases });
 });
 
+// Move an issue to a different site (room)
+app.post("/api/admin/issue-site", requireAdmin, async (req,res)=>{
+  const { issueId, siteName } = req.body||{};
+  if (!issueId || !siteName) return res.status(400).json({ error:"issueId and siteName required" });
+  const site = (await getSites()).find(x=>x.name===siteName);
+  if (!site) return res.status(404).json({ error:"No site called "+siteName });
+  const r = await scCall("PUT",`/tasks/v1/incidents/${issueId}/site`,{ site_id:{ value:site.id } });
+  res.status(r.ok?200:502).json({ ok:r.ok, status:r.status, message:r.message, site:site.name });
+});
+
 app.use(express.static(path.join(__dirname,"public")));
 app.get("*",(req,res)=>res.sendFile(path.join(__dirname,"public","index.html")));
 loadImprovements().then(list=>{
