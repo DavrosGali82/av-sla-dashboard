@@ -437,6 +437,17 @@ function computeMetrics(cases, hcvRows, officeHCVSummary=[], reportingMonthKey=n
                closed:c.closedAt,clientDelay:c.clientDelay}))
     .sort((a,b)=>b.over-a.over).slice(0,20);
 
+  // Every room that has had a case (up to the selected month), for the "Cases by room" table
+  const roomMap={};
+  cases.forEach(c=>{
+    const k=c.room||"—";
+    const r=roomMap[k]||(roomMap[k]={office:c.office,room:k,total:0,sla:0,warranty:0,open:0,lastAt:null,lastRef:null});
+    r.total++; if(c.warranty) r.warranty++; else r.sla++; if(c.status==="Open") r.open++;
+    const at=c.occurredAt||c.respondedAt;
+    if(at&&(!r.lastAt||new Date(at)>new Date(r.lastAt))){ r.lastAt=at; r.lastRef=(String(c.title||"").match(/F\d{5,}/)||[null])[0]; }
+  });
+  const roomTable=Object.values(roomMap).sort((a,b)=>b.total-a.total||new Date(b.lastAt)-new Date(a.lastAt));
+
   const roomCount={};
   allClosed.forEach(c=>{roomCount[c.room]=(roomCount[c.room]||0)+1;});
   const topRooms=Object.entries(roomCount).sort((a,b)=>b[1]-a[1]).slice(0,7).map(([name,value])=>({name,value}));
@@ -526,7 +537,7 @@ function computeMetrics(cases, hcvRows, officeHCVSummary=[], reportingMonthKey=n
       remoteWarranty:   cases.filter(c=>c.warranty&&c.remoteResolution).length,
       unrecorded:       cases.filter(c=>!c.siteVisit&&!c.remoteResolution&&c.status==="Closed").length,
     },
-    topRooms, topRoomNames, roomTrend, byResolution, topResNames, resTrend,
+    topRooms, topRoomNames, roomTrend, roomTable, byResolution, topResNames, resTrend,
     serviceCalls:{month:curCases.length,sixMonth:cases.length,
       trend:months.map(m=>({month:m.label,visits:cases.filter(c=>mKey(c.respondedAt)===m.key).length})),
       allTrend:allCasesServiceTrend},

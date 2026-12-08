@@ -290,6 +290,27 @@ function buildAllPages(){
   buildImprove();
 }
 
+/* Cases by room table (sortable) */
+let roomSort={key:"total",desc:true};
+function renderRoomTable(key,desc){
+  if(key){ roomSort = (roomSort.key===key&&desc===undefined)?{key,desc:!roomSort.desc}:{key,desc:desc!==undefined?desc:(key==="office"||key==="room"?false:true)}; }
+  const rows=[...(R.roomTable||[])];
+  const k=roomSort.key, d=roomSort.desc?-1:1;
+  rows.sort((a,b)=>{ let x=a[k], y=b[k];
+    if(k==="lastAt"){ x=x?new Date(x).getTime():0; y=y?new Date(y).getTime():0; }
+    if(typeof x==="string"||typeof y==="string") return String(x||"").localeCompare(String(y||""))*d;
+    return ((x||0)-(y||0))*d; });
+  const arrow=c=>roomSort.key===c?(roomSort.desc?" ▼":" ▲"):"";
+  const th=(c,l,num)=>`<th style="cursor:pointer;${num?"text-align:right":""}" onclick="renderRoomTable('${c}')">${l}${arrow(c)}</th>`;
+  const wrap=document.getElementById("roomTableWrap"); if(!wrap) return;
+  wrap.innerHTML=rows.length?`<table><thead><tr>${th("office","Office")}${th("room","Room")}${th("total","Cases",1)}${th("sla","SLA",1)}${th("warranty","Warranty",1)}${th("open","Open",1)}${th("lastAt","Last fault")}<th>Ref</th></tr></thead><tbody>${rows.map(r=>`<tr>
+    <td>${r.office||"—"}</td><td><b>${String(r.room||"—").replace(/^.*? - /,"")}</b></td>
+    <td style="text-align:right"><b>${r.total}</b></td><td style="text-align:right">${r.sla}</td>
+    <td style="text-align:right">${r.warranty||"—"}</td><td style="text-align:right">${r.open?`<b style="color:${WARN}">${r.open}</b>`:"—"}</td>
+    <td>${r.lastAt?fmt(r.lastAt):"—"}</td><td>${r.lastRef||"—"}</td></tr>`).join("")}</tbody></table>`
+    :"<p style='color:#999;padding:8px'>No cases yet.</p>";
+}
+
 /* ── 1. SUMMARY */
 function buildSummary(){
   const pg=document.getElementById("pg-summary"); pg.innerHTML="";
@@ -435,6 +456,12 @@ function buildCases(){
   const cr=el("div","card"); cr.innerHTML=`<div class="card-title">Top rooms by closed cases (${R.meta.isPast?"up to "+R.meta.reportingMonthLabel:"all time"})</div><canvas id="cRooms"></canvas>`;
   const cd=el("div","card"); cd.innerHTML=`<div class="card-title">By resolution type</div><canvas id="cRes"></canvas>`;
   r1.append(cr,cd); pg.append(r1);
+
+  // Cases by room: every room that has had a case, sortable
+  const rt=el("div","card gap");
+  rt.innerHTML=`<div class="card-title">Cases by room (${R.meta.isPast?"up to "+R.meta.reportingMonthLabel:"all time"}) — ${(R.roomTable||[]).length} rooms · click a heading to sort</div><div id="roomTableWrap"></div>`;
+  pg.append(rt);
+  renderRoomTable("total",true);
 
   // Room trend over 6 months
   const r2=el("div","card gap"); r2.innerHTML=`<div class="card-title">Top rooms — case volume trend (6 months)</div><canvas id="cRoomTrend"></canvas>`;
